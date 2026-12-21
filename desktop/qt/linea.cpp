@@ -1380,7 +1380,7 @@ private:
             return;
         }
         const auto path = QFileDialog::getSaveFileName(this, "Сохранить зашифрованный ключ",
-            "linea-encrypted.key", "Зашифрованный ключ (*.key)");
+            "pereklik-encrypted.key", "Зашифрованный ключ (*.key)");
         if (!path.isEmpty())
             status.setText(deviceKey.exportEncrypted(path, passphrase)
                 ? "Копия сохранена. Для импорта нужна фраза копии." : "Не удалось сохранить копию.");

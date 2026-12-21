@@ -50,13 +50,13 @@ let menuText = "", menuExcerpt = "", replyPrefix = "", pinnedRow = {}, selecting
 let task, forwardRetry;
 
 async function api(path, data) {
-    const response = await fetch("/api/" + path, {
-        credentials: "same-origin", cache: "no-store", redirect: "error",
-        ...(data === undefined ? {} : {
-            method: "POST", headers: { "Content-Type": "application/json", "X-Local-Chat": "1" },
-            body: JSON.stringify(data)
-        })
-    });
+    const options = {credentials: "same-origin", cache: "no-store", redirect: "error"};
+    if (data !== undefined) {
+        options.method = "POST";
+        options.headers = {"Content-Type": "application/json", "X-Local-Chat": "1"};
+        options.body = JSON.stringify(data);
+    }
+    const response = await fetch("/api/" + path, options);
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error ?? "Ошибка запроса."), {status: response.status});
     return result;
@@ -84,6 +84,7 @@ function record(name, operation, value) {
 
 async function storeKey(secret, operation) {
     const publicKey = encode(sodium.crypto_scalarmult_base(secret));
+    // В IndexedDB лежат зашифрованный ключ устройства и неэкспортируемый ключ AES-GCM.
     const wrap = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const nonce = crypto.getRandomValues(new Uint8Array(12));
     const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, wrap, secret);
@@ -129,6 +130,7 @@ async function prepare() {
 async function trustedPeer(id, advertisedKey) {
     const key = `peer/${id}`;
     let trusted = await record(key, "get");
+    // TOFU: записываем первый ключ, а следующий ответ сервера сохранённый ключ не заменяет.
     if (own && !trusted && advertisedKey && decode(advertisedKey).length === 32) {
         try { await record(key, "add", {key: advertisedKey, verified: false}); }
         catch (error) { if (error.name !== "ConstraintError") throw error; }
@@ -205,8 +207,14 @@ function filterMessages() {
     }
     const feedback = byId("search-status");
     feedback.hidden = !query;
-    feedback.textContent = searchingEarlier ? "Ищу в более ранних сообщениях…" : searchNotice ||
-        (matches ? "Совпадений на странице: " + matches : "На этой странице совпадений нет.");
+    if (searchingEarlier)
+        feedback.textContent = "Ищу в более ранних сообщениях…";
+    else if (searchNotice)
+        feedback.textContent = searchNotice;
+    else if (matches)
+        feedback.textContent = "Совпадений на странице: " + matches;
+    else
+        feedback.textContent = "На этой странице совпадений нет.";
 }
 
 function cancelEarlierSearch() {
@@ -292,6 +300,18 @@ function updateSelection() {
         item.classList.toggle("selected-message", selection.has(item.dataset.messageId));
 }
 
+function displayedMessage(row, body) {
+    if (!row.encrypted && !row.queued)
+        return "[Старая история] " + body;
+    if (body)
+        return body;
+    if (row.queued)
+        return "Зашифрованное сообщение в очереди";
+    if (own && pinned)
+        return "Сообщение не прошло проверку";
+    return "Зашифрованное сообщение";
+}
+
 function render(rows, queued) {
     const goBottom = !stream.hasChildNodes() || stream.scrollHeight - stream.scrollTop - stream.clientHeight < 80;
     const entries = document.createDocumentFragment();
@@ -346,9 +366,7 @@ function render(rows, queued) {
             quote.append(author, excerpt);
             item.append(quote);
         }
-        text.textContent = !row.encrypted && !row.queued ? "[Старая история] " + reply.body :
-            reply.body || (row.queued ? "Зашифрованное сообщение в очереди" :
-                own && pinned ? "Сообщение не прошло проверку" : "Зашифрованное сообщение");
+        text.textContent = displayedMessage(row, reply.body);
         const meta = document.createElement("div");
         meta.className = "message-meta";
         const time = document.createElement("time");
@@ -410,6 +428,16 @@ function render(rows, queued) {
     if (goBottom) stream.scrollTop = stream.scrollHeight;
 }
 
+function contactPreview(row) {
+    if (row.queued)
+        return "Ожидает отправки";
+    if (row.encrypted)
+        return "Зашифрованное сообщение";
+    if (row.created)
+        return row.body.trim().replace(/\s+/g, " ").slice(0, 90);
+    return "Сохранённый контакт";
+}
+
 function renderContacts(rows) {
     contactRows = rows;
     const filter = dialogSearch.value.trim().replace(/^@/, "").toLocaleLowerCase("ru");
@@ -418,7 +446,9 @@ function renderContacts(rows) {
     latestContacts = snapshot;
     const view = sections[section];
     byId("section-title").textContent = view.title;
-    const total = rows.reduce((count, row) => count + (row.archived ? 0 : row.unread ?? 0), 0);
+    let total = 0;
+    for (const row of rows)
+        if (!row.archived) total += row.unread ?? 0;
     const unreadTotal = byId("unread-total");
     unreadTotal.textContent = total > 99 ? "99+" : total;
     unreadTotal.hidden = !total;
@@ -440,9 +470,8 @@ function renderContacts(rows) {
         summary.className = "contact-summary";
         const name = document.createElement("strong"), preview = document.createElement("small");
         name.textContent = row.name;
-        preview.textContent = (row.sender === self.id ? "Ты: " : "") + (row.queued ? "Ожидает отправки"
-            : row.encrypted ? "Зашифрованное сообщение" : row.created
-                ? row.body.trim().replace(/\s+/g, " ").slice(0, 90) : "Сохранённый контакт");
+        const senderLabel = row.sender === self.id ? "Ты: " : "";
+        preview.textContent = senderLabel + contactPreview(row);
         const info = document.createElement("span");
         info.className = "contact-info";
         if (row.created) {
@@ -517,11 +546,40 @@ function controls(error = "") {
     verify.disabled = !allowed;
     verify.textContent = allowed && pinned.verified ? "Отпечаток сверен" : "Сверить отпечаток";
     byId("export-key").disabled = !own;
-    status.textContent = error || (!own ? "Импортируй копию ключа через «Настройки шифрования»."
-        : !advertised ? "Если ключа ещё нет, сообщение будет отправлено автоматически, когда он появится."
-        : !allowed ? "Ключ собеседника изменился. Отправка заблокирована."
-        : "");
+    let statusText = error;
+    if (!statusText) {
+        if (!own)
+            statusText = "Импортируй копию ключа через «Настройки шифрования».";
+        else if (!advertised)
+            statusText = "Если ключа ещё нет, сообщение будет отправлено автоматически, когда он появится.";
+        else if (!allowed)
+            statusText = "Ключ собеседника изменился. Отправка заблокирована.";
+    }
+    status.textContent = statusText;
     status.hidden = !status.textContent;
+}
+
+async function deliverOutbox(queued) {
+    let updated = false;
+    for (const row of queued) {
+        if (!row.public_key) continue;
+        const trusted = await trustedPeer(row.peer, row.public_key);
+        if (trusted?.key !== row.public_key) continue;
+        // Когда ключ получателя появился, открываем очередь своим ключом и шифруем заново.
+        const expected = frame(self.id, row.peer, "outbox/" + row.client_id);
+        const text = unseal(row.body, own.pub, expected);
+        if (!text) continue;
+        const body = seal(text, row.client_id, row.peer, trusted.key);
+        try {
+            await api("messages", {peer: row.peer, client_id: row.client_id, body, queued: 1});
+        } catch (error) {
+            if (error.status !== 409) throw error;
+        }
+        updated = true;
+    }
+    if (updated)
+        return api("outbox");
+    return queued;
 }
 
 async function poll() {
@@ -536,21 +594,8 @@ async function poll() {
             controls();
         }
         let queued = await api("outbox");
-        if (own) {
-            let updated = false;
-            for (const row of queued) {
-                if (!row.public_key) continue;
-                const trusted = await trustedPeer(row.peer, row.public_key);
-                if (trusted?.key !== row.public_key) continue;
-                const text = unseal(row.body, own.pub, frame(self.id, row.peer, "outbox/" + row.client_id));
-                if (!text) continue;
-                const body = seal(text, row.client_id, row.peer, trusted.key);
-                try { await api("messages", {peer: row.peer, client_id: row.client_id, body, queued: 1}); }
-                catch (error) { if (error.status !== 409) throw error; }
-                updated = true;
-            }
-            if (updated) queued = await api("outbox");
-        }
+        if (own)
+            queued = await deliverOutbox(queued);
         renderContacts(await api("contacts"));
         if (stream) {
             const cursor = before;
@@ -855,10 +900,14 @@ function openDialog(mode) {
     field.type = mode === "verify" ? "text" : "password";
     byId("key-field-label").firstChild.textContent = mode === "verify" ? "Отпечаток собеседника" : "Локальная фраза";
     byId("key-title").textContent = {import: "Импорт ключа", export: "Копия ключа", verify: "Сверка отпечатка"}[mode];
-    byId("key-explanation").textContent = mode === "verify"
-        ? "Твой отпечаток: " + fingerprint(own.pub) + ". Попроси собеседника показать его отпечаток вне «Линии»."
-        : mode === "import" ? "Выбери зашифрованный файл ключа и введи его фразу."
-        : "Задай отдельную фразу от 12 символов. Она понадобится при импорте копии.";
+    let explanation;
+    if (mode === "verify")
+        explanation = "Твой отпечаток: " + fingerprint(own.pub) + ". Попроси собеседника показать его отпечаток вне «Переклика».";
+    else if (mode === "import")
+        explanation = "Выбери зашифрованный файл ключа и введи его фразу.";
+    else
+        explanation = "Задай отдельную фразу от 12 символов. Она понадобится при импорте копии.";
+    byId("key-explanation").textContent = explanation;
     dialog.dataset.mode = mode;
     dialog.returnValue = "";
     dialog.showModal();
@@ -874,7 +923,7 @@ function derive(phrase, salt) {
 }
 
 async function importKey(file, phrase) {
-    if (!file || file.size !== 100) throw new Error("Выбери зашифрованный файл ключа «Линии».");
+    if (!file || file.size !== 100) throw new Error("Выбери зашифрованный файл ключа «Переклика».");
     const data = new Uint8Array(await file.arrayBuffer());
     if (new TextDecoder().decode(data.slice(0, 12)) !== keyMagic) throw new Error("Формат ключа не поддерживается.");
     const wrap = derive(phrase, data.slice(12, 28));
@@ -900,7 +949,7 @@ function exportKey(phrase) {
         const url = URL.createObjectURL(new Blob([sodium.from_string(keyMagic), salt, nonce, data]));
         const link = document.createElement("a");
         link.href = url;
-        link.download = "linea-encrypted.key";
+        link.download = "pereklik-encrypted.key";
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     } finally { sodium.memzero(wrap); }
