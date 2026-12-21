@@ -87,6 +87,7 @@ void ChatStore::queueMessage(const PendingMessage &message)
         if (pending.number(0, 0) != message.recipient || bodyAt(pending, 0, 1) != message.body)
             throw RequestError{409, "Идентификатор уже использован."};
     } else {
+        // Считаем только сообщения, которые ещё можно отправить.
         const auto count = database.query("SELECT count(*) FROM outbox WHERE sender = $1 AND octet_length(body) > 0", {key[0]});
         if (count.number(0, 0) >= 100)
             throw RequestError{409, "В очереди уже 100 сообщений. Отмени одно из ожидающих сообщений."};
@@ -122,6 +123,7 @@ qint64 ChatStore::saveMessage(const PendingMessage &message, bool fromQueue)
 
     const auto sent = database.query(Delivered, key);
     if (!sent.empty()) {
+        // Повтор той же отправки возвращает прежний id; пара sender и client_id уникальна.
         const auto body = bodyAt(sent, 0, 2);
         if (sent.number(0, 1) != message.recipient || (!body.isEmpty() && body != message.body))
             throw RequestError{409, "Идентификатор уже использован."};
@@ -162,6 +164,7 @@ void ChatStore::editMessage(qint64 id, const PendingMessage &replacement, qint64
         throw RequestError{404, "Сообщение недоступно для редактирования."};
     if (bodyAt(rows, 0, 0) != replacement.body) {
         const auto edited = rows.number(0, 1);
+        // Номер правки защищает от перезаписи текста, который успели изменить.
         if (edited != expectedEdit)
             throw RequestError{409, "Сообщение уже изменилось. Открой его заново."};
         if (edited == std::numeric_limits<qint64>::max())
@@ -175,7 +178,10 @@ void ChatStore::editMessage(qint64 id, const PendingMessage &replacement, qint64
 void ChatStore::setMessagePin(qint64 accountId, qint64 peer, qint64 id, bool pin)
 {
     Transaction transaction(database);
-    const QList<QByteArray> values{number(qMin(accountId, peer)), number(qMax(accountId, peer)), number(id)};
+    // У обоих участников один ключ диалога: меньший идентификатор идёт первым.
+    const qint64 first = qMin(accountId, peer);
+    const qint64 second = qMax(accountId, peer);
+    const QList<QByteArray> values{number(first), number(second), number(id)};
     if (database.query(R"(SELECT id FROM messages WHERE id = $3 AND octet_length(body) > 0
         AND ((sender = $1 AND recipient = $2) OR (sender = $2 AND recipient = $1)))", values).empty())
         throw RequestError{404, "Сообщение недоступно для закрепления."};
@@ -218,6 +224,8 @@ QJsonArray ChatStore::outbox(qint64 sender) const
 
 QJsonArray ChatStore::contacts(qint64 accountId) const
 {
+    // Один запрос читает историю, очередь и отметки из общего снимка БД.
+    // Сортировка сначала учитывает закрепление, затем время, очередь и порядковые номера.
     const auto dialogs = database.query(R"(
         WITH active AS (
             SELECT id, sender, recipient, body, created, encrypted

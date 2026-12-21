@@ -70,6 +70,7 @@ ChatStore::ChatStore(const QByteArray &connectionInfo) : database(connectionInfo
             CHECK (first_id < second_id)
         )
     )");
+    // Частичные индексы содержат только сообщения, видимые в истории.
     database.query("CREATE INDEX IF NOT EXISTS messages_sender_history ON messages (sender, recipient, id DESC) WHERE octet_length(body) > 0");
     database.query("CREATE INDEX IF NOT EXISTS messages_incoming ON messages (recipient, sender, id DESC) WHERE octet_length(body) > 0");
     database.query("CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires)");
@@ -79,6 +80,7 @@ ChatStore::ChatStore(const QByteArray &connectionInfo) : database(connectionInfo
 
 void ChatStore::importLegacy(const QString &path, bool skipIfInitialized)
 {
+    // Перенос записей и отметка об импорте сохраняются одной транзакцией.
     Transaction transaction(database);
     if (database.query("SELECT EXISTS (SELECT 1 FROM accounts) OR EXISTS (SELECT 1 FROM legacy_import)").flag(0, 0)) {
         if (skipIfInitialized) {
