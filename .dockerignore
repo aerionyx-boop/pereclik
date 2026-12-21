@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!CMakeLists.txt
+!server/
+!server/*.cpp
+!server/*.h
+!src/
+!src/qt-chat.css
+!src/web-e2ee.mjs
+!public/
+!public/vendor/
+!public/vendor/sodium.mjs
+!public/vendor/libsodium-LICENSE.txt
+!public/vendor/README.md
+!scripts/
+!scripts/prepare-server-tls.sh

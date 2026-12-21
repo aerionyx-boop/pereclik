@@ -1,0 +1,60 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: pereklik
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${PEREKLIK_DB_ADMIN_PASSWORD:?Set PEREKLIK_DB_ADMIN_PASSWORD in .env}"
+      PEREKLIK_DB_PASSWORD: "${PEREKLIK_DB_PASSWORD:?Set PEREKLIK_DB_PASSWORD in .env}"
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./scripts/init-compose-db.sh:/docker-entrypoint-initdb.d/10-pereklik.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pereklik", "-d", "pereklik"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  server:
+    image: pereklik:local
+    build: .
+    ports:
+      - "${PEREKLIK_BIND_ADDRESS:-127.0.0.1}:8787:8787"
+    read_only: true
+    environment:
+      PGHOST: db
+      PGDATABASE: pereklik
+      PGUSER: pereklik
+      PGPASSWORD: "${PEREKLIK_DB_PASSWORD:?Set PEREKLIK_DB_PASSWORD in .env}"
+      PGCONNECT_TIMEOUT: 5
+    depends_on:
+      db:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - tls:/tls:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "2", "--cacert", "/tls/linea-ca.pem", "https://127.0.0.1:8787/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  tls:
+    image: pereklik:local
+    pull_policy: never
+    profiles: [setup]
+    entrypoint: ["/usr/local/bin/prepare-server-tls", "/tls"]
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - tls:/tls
+
+volumes:
+  database:
+  tls:

@@ -1,0 +1,14 @@
+/build*/
+/certs/
+/server/data/
+/output/
+/tmp/
+/local-chat/
+.DS_Store
+__pycache__/
+/.env
+/.env.*
+*.key
+*.pem
+*.cer
+*.crt
