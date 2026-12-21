@@ -27,28 +27,36 @@ QByteArray randomBytes(int size)
 
 void wipe(QByteArray &value)
 {
+    // Затираем чувствительные байты перед освобождением буфера.
     sodium_memzero(value.data(), value.size());
     value.clear();
 }
 
 QByteArray decode(const QString &value)
 {
-    const auto encoded = value.toLatin1();
-    const auto raw = QByteArray::fromBase64(encoded, Decoding);
-    return raw.toBase64(Encoding) == encoded ? raw : QByteArray();
+    const QByteArray encoded = value.toLatin1();
+    const QByteArray raw = QByteArray::fromBase64(encoded, Decoding);
+    if (raw.toBase64(Encoding) != encoded)
+        return {};
+    return raw;
 }
 
 QByteArray context(qint64 sender, qint64 recipient, const QString &id)
 {
-    return "Linea E2E v1\n" + QByteArray::number(sender) + '\n'
-        + QByteArray::number(recipient) + '\n' + id.toLatin1() + '\n';
+    // Этот префикс шифруется вместе с текстом и привязывает его к участникам и отправке.
+    QByteArray prefix = "Linea E2E v1\n";
+    prefix += QByteArray::number(sender) + '\n';
+    prefix += QByteArray::number(recipient) + '\n';
+    prefix += id.toLatin1() + '\n';
+    return prefix;
 }
 
 QByteArray wrappingKey(const QString &passphrase, const unsigned char *salt)
 {
-    auto password = passphrase.toUtf8();
+    // Argon2id выводит ключ для шифрования резервной копии закрытого ключа.
+    QByteArray password = passphrase.toUtf8();
     QByteArray key(crypto_secretbox_KEYBYTES, Qt::Uninitialized);
-    const auto status = crypto_pwhash(writable(key), key.size(), password.constData(), password.size(),
+    const int status = crypto_pwhash(writable(key), key.size(), password.constData(), password.size(),
         salt, 2, 64 * 1024 * 1024, crypto_pwhash_ALG_ARGON2ID13);
     wipe(password);
     if (status != 0)
@@ -61,10 +69,12 @@ EndToEndKey::~EndToEndKey() { lock(); }
 
 PeerKeyTrust readPeerKeyTrust(const QSettings &settings, const QString &entry)
 {
-    const auto stored = settings.value(entry);
-    if (stored.metaType().id() == QMetaType::QString)
-        return {stored.toString(), !stored.toString().isEmpty()};
-    const auto record = stored.toMap();
+    const QVariant stored = settings.value(entry);
+    if (stored.metaType().id() == QMetaType::QString) {
+        const QString key = stored.toString();
+        return {key, !key.isEmpty()};
+    }
+    const QVariantMap record = stored.toMap();
     return {record.value("key").toString(), record.value("verified").toBool()};
 }
 
@@ -79,7 +89,8 @@ bool rememberPeerKey(QSettings &settings, const QString &entry, const QString &l
     settings.sync();
     if (settings.status() != QSettings::NoError)
         return false;
-    const auto stored = readPeerKeyTrust(settings, entry);
+    // TOFU: запоминаем первое знакомство с ключом, замену отвергаем.
+    const PeerKeyTrust stored = readPeerKeyTrust(settings, entry);
     if (!stored.key.isEmpty() && stored.key != advertised)
         return false;
     if (stored.key == advertised && (!manuallyVerified || stored.manuallyVerified))
@@ -155,13 +166,13 @@ bool EndToEndKey::unlock(const QString &path, const QString &passphrase, bool cr
         if (stored.size() != FileBytes || !stored.startsWith(KeyMagic))
             return false;
     }
-    auto encryptionKey = wrappingKey(passphrase, bytes(stored) + MagicBytes);
+    QByteArray encryptionKey = wrappingKey(passphrase, bytes(stored) + MagicBytes);
     if (encryptionKey.isEmpty())
         return false;
 
     secret.resize(crypto_box_SECRETKEYBYTES);
     ownPublic.resize(crypto_box_PUBLICKEYBYTES);
-    const auto *nonce = bytes(stored) + MagicBytes + crypto_pwhash_SALTBYTES;
+    const unsigned char *nonce = bytes(stored) + MagicBytes + crypto_pwhash_SALTBYTES;
     bool success;
     if (create) {
         success = crypto_box_keypair(writable(ownPublic), writable(secret)) == 0;
@@ -192,8 +203,8 @@ QString EndToEndKey::randomPassphrase()
 {
     if (sodium_init() < 0)
         return {};
-    auto random = randomBytes(32);
-    const auto encoded = QString::fromLatin1(random.toBase64(Encoding));
+    QByteArray random = randomBytes(32);
+    const QString encoded = QString::fromLatin1(random.toBase64(Encoding));
     wipe(random);
     return encoded;
 }
@@ -202,9 +213,9 @@ bool EndToEndKey::exportEncrypted(const QString &path, const QString &passphrase
 {
     if (secret.size() != crypto_box_SECRETKEYBYTES || passphrase.size() < 12 || passphrase.size() > 256)
         return false;
-    const auto salt = randomBytes(crypto_pwhash_SALTBYTES);
-    const auto nonce = randomBytes(crypto_secretbox_NONCEBYTES);
-    auto key = wrappingKey(passphrase, bytes(salt));
+    const QByteArray salt = randomBytes(crypto_pwhash_SALTBYTES);
+    const QByteArray nonce = randomBytes(crypto_secretbox_NONCEBYTES);
+    QByteArray key = wrappingKey(passphrase, bytes(salt));
     if (key.isEmpty())
         return false;
     QByteArray encrypted(secret.size() + crypto_secretbox_MACBYTES, Qt::Uninitialized);
@@ -228,23 +239,30 @@ QString EndToEndKey::publicValue() const { return QString::fromLatin1(ownPublic.
 
 QString EndToEndKey::fingerprint(const QString &publicValue)
 {
-    const auto pub = decode(publicValue);
+    const QByteArray pub = decode(publicValue);
     if (pub.size() != crypto_box_PUBLICKEYBYTES)
         return {};
-    return QString::fromLatin1(QCryptographicHash::hash(pub, QCryptographicHash::Sha256).toHex(':')).toUpper();
+    const QByteArray digest = QCryptographicHash::hash(pub, QCryptographicHash::Sha256);
+    return QString::fromLatin1(digest.toHex(':')).toUpper();
 }
 
 QString EndToEndKey::encrypt(const QString &peerKey, qint64 sender, qint64 recipient,
                             const QString &id, const QString &text) const
 {
-    const auto pub = decode(peerKey);
-    const auto nonce = randomBytes(crypto_box_NONCEBYTES);
-    auto plain = context(sender, recipient, id) + text.toUtf8();
+    const QByteArray pub = decode(peerKey);
+    const QByteArray nonce = randomBytes(crypto_box_NONCEBYTES);
+    QByteArray plain = context(sender, recipient, id) + text.toUtf8();
     QByteArray encrypted(plain.size() + crypto_box_MACBYTES, Qt::Uninitialized);
-    const bool success = secret.size() == crypto_box_SECRETKEYBYTES && pub.size() == crypto_box_PUBLICKEYBYTES &&
-        crypto_box_easy(writable(encrypted), bytes(plain), plain.size(), bytes(nonce), bytes(pub), bytes(secret)) == 0;
+    bool success = false;
+    if (secret.size() == crypto_box_SECRETKEYBYTES && pub.size() == crypto_box_PUBLICKEYBYTES) {
+        success = crypto_box_easy(writable(encrypted), bytes(plain), plain.size(),
+            bytes(nonce), bytes(pub), bytes(secret)) == 0;
+    }
     wipe(plain);
-    return success ? "e2e1." + QString::fromLatin1((nonce + encrypted).toBase64(Encoding)) : QString();
+    if (!success)
+        return {};
+    const QByteArray packet = nonce + encrypted;
+    return "e2e1." + QString::fromLatin1(packet.toBase64(Encoding));
 }
 
 QString EndToEndKey::decrypt(const QString &peerKey, qint64 sender, qint64 recipient,
@@ -252,17 +270,17 @@ QString EndToEndKey::decrypt(const QString &peerKey, qint64 sender, qint64 recip
 {
     if (!ciphertext.startsWith("e2e1.") || ciphertext.size() > 6000 || secret.size() != crypto_box_SECRETKEYBYTES)
         return {};
-    const auto pub = decode(peerKey);
-    const auto packet = decode(ciphertext.mid(5));
+    const QByteArray pub = decode(peerKey);
+    const QByteArray packet = decode(ciphertext.mid(5));
     constexpr int Overhead = crypto_box_NONCEBYTES + crypto_box_MACBYTES;
     if (pub.size() != crypto_box_PUBLICKEYBYTES || packet.size() <= Overhead)
         return {};
     QByteArray plain(packet.size() - Overhead, Qt::Uninitialized);
-    const auto expected = context(sender, recipient, id);
+    const QByteArray expected = context(sender, recipient, id);
     QString result;
-    if (crypto_box_open_easy(writable(plain), bytes(packet) + crypto_box_NONCEBYTES,
-        packet.size() - crypto_box_NONCEBYTES, bytes(packet), bytes(pub), bytes(secret)) == 0 &&
-        plain.startsWith(expected)) {
+    const int opened = crypto_box_open_easy(writable(plain), bytes(packet) + crypto_box_NONCEBYTES,
+        packet.size() - crypto_box_NONCEBYTES, bytes(packet), bytes(pub), bytes(secret));
+    if (opened == 0 && plain.startsWith(expected)) {
         QStringDecoder decoder(QStringDecoder::Utf8);
         result = decoder(QByteArrayView(plain).sliced(expected.size()));
         if (decoder.hasError()) result.clear();
