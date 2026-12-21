@@ -964,7 +964,11 @@ private:
             item->setHidden(!show);
             visible += show;
         }
-        const QString unreadLabel = unread ? QString("Новые · %1").arg(unread > 99 ? "99+" : QString::number(unread)) : "Новые";
+        QString unreadLabel = "Новые";
+        if (unread > 99)
+            unreadLabel += " · 99+";
+        else if (unread)
+            unreadLabel += " · " + QString::number(unread);
         unreadChats.setText(unreadLabel);
         const QStringList emptyTexts{"Переписок пока нет.", "Непрочитанных сообщений нет.",
             "Добавь собеседника через меню диалога.", "В архиве пока пусто.", "Очередь пуста."};
@@ -1049,9 +1053,16 @@ private:
         recent.setVisible(peer && before);
         older.setEnabled(hasEarlier && !searchingEarlier);
         searchStatus.setVisible(!query.isEmpty());
-        searchStatus.setText(searchingEarlier ? "Ищу в более ранних сообщениях…"
-            : !searchNotice.isEmpty() ? searchNotice
-            : matches ? QString("Совпадений на странице: %1").arg(matches) : "На этой странице совпадений нет.");
+        QString searchTextStatus;
+        if (searchingEarlier)
+            searchTextStatus = "Ищу в более ранних сообщениях…";
+        else if (!searchNotice.isEmpty())
+            searchTextStatus = searchNotice;
+        else if (matches)
+            searchTextStatus = QString("Совпадений на странице: %1").arg(matches);
+        else
+            searchTextStatus = "На этой странице совпадений нет.";
+        searchStatus.setText(searchTextStatus);
         stream.alignMessages();
     }
 
@@ -1066,6 +1077,7 @@ private:
     {
         request("/api/messages?peer=" + QString::number(peer) + "&before=" + QString::number(cursor), {},
             [this, cursor, query, run, chatGeneration](const auto &data, const QString &error) {
+                // Запрос мог закончиться уже после изменения текста поиска или переключения чата.
                 if (run != searchRun) return;
                 if (generation != chatGeneration || !error.isEmpty()) {
                     cancelEarlierSearch();
@@ -1503,8 +1515,9 @@ private:
 
     bool loadAccountKey(const QString &remote, const QString &current, bool prompt)
     {
-        const auto accountProfile = current.toLatin1();
-        auto saved = loadDeviceKey(accountProfile);
+        const QByteArray accountProfile = current.toLatin1();
+        // Сначала восстанавливаем ключ из Keychain macOS или Windows Credential Manager.
+        std::optional<QByteArray> saved = loadDeviceKey(accountProfile);
         if (!saved) {
             keyError("Открой системное хранилище ключей и нажми «Восстановить ключ».");
             return false;
@@ -1585,9 +1598,12 @@ private:
 
     void send()
     {
-        const auto draft = message.text();
-        const auto prefix = composePrefix;
-        const auto content = prefix + (forwarding && !draft.trimmed().isEmpty() ? "\n\n" : "") + draft;
+        const QString draft = message.text();
+        const QString prefix = composePrefix;
+        QString content = prefix;
+        if (forwarding && !draft.trimmed().isEmpty())
+            content += "\n\n";
+        content += draft;
         if (!sendButton.isEnabled() || readPeerKeyTrust(settings, peerTrustEntry(peer)).key != peerKey
             || (!forwarding && draft.trimmed().isEmpty())) return;
         if (content.toUtf8().size() > 4096) {
@@ -1599,9 +1615,12 @@ private:
             pendingText = content;
             pendingId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             pendingQueued = peerKeyMissing;
-            pendingCipher = pendingQueued
-                ? deviceKey.encrypt(deviceKey.publicValue(), self, peer, "outbox/" + pendingId, pendingText)
-                : deviceKey.encrypt(peerKey, self, peer, pendingId, pendingText);
+            if (pendingQueued) {
+                // Пока нет ключа собеседника, очередь может открыть только отправитель.
+                pendingCipher = deviceKey.encrypt(deviceKey.publicValue(), self, peer, "outbox/" + pendingId, pendingText);
+            } else {
+                pendingCipher = deviceKey.encrypt(peerKey, self, peer, pendingId, pendingText);
+            }
         }
         if (pendingCipher.isEmpty()) {
             pendingId.clear();
@@ -1615,24 +1634,7 @@ private:
         request(pendingQueued ? "/api/outbox" : "/api/messages",
             payload({{"peer", peer}, {"body", pendingCipher}, {"client_id", pendingId}}),
             [this, current, recipient, draft, prefix](const auto &, const QString &error) {
-                sending = false;
-                updateEncryptionControls();
-                if (!self || current != profile || recipient != peer) return;
-                status.setText(error);
-                if (error.isEmpty()) {
-                    pendingId.clear();
-                    pendingCipher.clear();
-                    if (message.text() == draft && composePrefix == prefix) {
-                        message.clear();
-                        setComposeContext({}, {});
-                    }
-                    pendingText.clear();
-                    if (before) {
-                        before = 0;
-                        ++generation;
-                    }
-                    poll();
-                }
+                finishSending(current, recipient, draft, prefix, error);
             });
     }
 
@@ -1642,30 +1644,205 @@ private:
         refreshingOutbox = true;
         const auto current = profile;
         request("/api/outbox", {}, [this, current](const auto &data, const QString &error) {
-            refreshingOutbox = false;
-            if (!self || current != profile || !error.isEmpty()) return;
-            waiting = data.array();
-            if (!keyPublished) return;
-            for (const auto &value : waiting) {
-                const auto row = value.toObject();
-                const auto recipient = row["peer"].toInteger();
-                const auto key = row["public_key"].toString();
-                if (key.isEmpty() || !rememberPeer(recipient, key, false)) continue;
-                const auto id = row["client_id"].toString();
-                const auto text = deviceKey.decrypt(deviceKey.publicValue(), self, recipient,
-                    "outbox/" + id, row["body"].toString());
-                if (text.isEmpty()) continue;
-                const auto body = deviceKey.encrypt(key, self, recipient, id, text);
-                if (body.isEmpty()) continue;
-                refreshingOutbox = true;
-                request("/api/messages", payload({{"peer", recipient}, {"body", body},
-                    {"client_id", id}, {"queued", 1}}), [this, current](const auto &, const QString &error) {
-                    refreshingOutbox = false;
-                    if (self && current == profile && error.isEmpty()) poll();
-                });
-                break;
-            }
+            sendWaitingMessages(current, data, error);
         });
+    }
+
+    void finishSending(const QString &current, qint64 recipient, const QString &draft,
+                       const QString &prefix, const QString &error)
+    {
+        sending = false;
+        updateEncryptionControls();
+        // Если пользователь сменил профиль или чат, не трогаем новый черновик.
+        if (!self || current != profile || recipient != peer) return;
+        status.setText(error);
+        if (error.isEmpty()) {
+            pendingId.clear();
+            pendingCipher.clear();
+            if (message.text() == draft && composePrefix == prefix) {
+                message.clear();
+                setComposeContext({}, {});
+            }
+            pendingText.clear();
+            if (before) {
+                before = 0;
+                ++generation;
+            }
+            poll();
+        }
+    }
+
+    void sendWaitingMessages(const QString &current, const QJsonDocument &data, const QString &error)
+    {
+        refreshingOutbox = false;
+        if (!self || current != profile || !error.isEmpty()) return;
+        waiting = data.array();
+        if (!keyPublished) return;
+        for (const auto &value : waiting) {
+            const auto row = value.toObject();
+            const auto recipient = row["peer"].toInteger();
+            const auto key = row["public_key"].toString();
+            if (key.isEmpty() || !rememberPeer(recipient, key, false)) continue;
+            const auto id = row["client_id"].toString();
+            const auto text = deviceKey.decrypt(deviceKey.publicValue(), self, recipient,
+                "outbox/" + id, row["body"].toString());
+            if (text.isEmpty()) continue;
+            const auto body = deviceKey.encrypt(key, self, recipient, id, text);
+            if (body.isEmpty()) continue;
+            refreshingOutbox = true;
+            request("/api/messages", payload({{"peer", recipient}, {"body", body},
+                {"client_id", id}, {"queued", 1}}), [this, current](const auto &, const QString &error) {
+                refreshingOutbox = false;
+                if (self && current == profile && error.isEmpty()) poll();
+            });
+            break;
+        }
+    }
+
+    void updateDirectory(qint64 previousUser, const QJsonDocument &data, const QString &error)
+    {
+        fetchingDirectory = false;
+        if (previousUser != self) return;
+        if (!error.isEmpty()) { status.setText(error); return; }
+        if (latest == data.array()) return;
+        latest = data.array();
+        directory.clear();
+        for (const auto &value : latest) {
+            const QJsonObject row = value.toObject();
+            const QString who = row["name"].toString();
+            const qint64 created = row["created"].toInteger();
+            QString preview;
+            if (!created)
+                preview = "Сохранённый контакт";
+            else if (row["queued"].toBool())
+                preview = "Ожидает отправки";
+            else if (row["encrypted"].toBool())
+                preview = "Зашифрованное сообщение";
+            else
+                preview = row["body"].toString().simplified().left(56);
+            auto *item = new QListWidgetItem(who + "\n" + preview, &directory);
+            if (created)
+                item->setToolTip(QDateTime::fromSecsSinceEpoch(created).toString("dd.MM.yyyy HH:mm"));
+            item->setData(Qt::UserRole, row["id"].toInteger());
+            item->setData(Qt::UserRole + 1, who);
+            item->setData(Qt::UserRole + 2, row);
+            item->setData(Qt::UserRole + 3, preview);
+            const auto other = row["id"].toInteger();
+            readThrough[other] = qMax(readThrough.value(other), row["read_through"].toInteger());
+            if (row["id"].toInteger() == peer) directory.setCurrentItem(item);
+        }
+        filterDialogs();
+    }
+
+    void updatePeerKey(qint64 id, const QString &current, const QJsonDocument &data, const QString &error)
+    {
+        fetchingKey = false;
+        if (!self || id != peer || current != profile) return;
+        const auto value = error.isEmpty() ? data.object()["public_key"].toString() : QString();
+        peerKeyMissing = error.isEmpty() && value.isEmpty();
+        peerKey = EndToEndKey::fingerprint(value).isEmpty() ? QString() : value;
+        const auto previous = readPeerKeyTrust(settings, peerTrustEntry(id)).key;
+        peerKeySaved = !peerKey.isEmpty() && rememberPeer(id, peerKey, false);
+        if (peerKeySaved && previous.isEmpty()) {
+            thread = QJsonArray{};
+            stream.clear();
+            ++generation;
+        }
+        updateEncryptionControls();
+        refreshPinnedLabel();
+    }
+
+    void updateThread(int current, const QJsonDocument &data, const QString &error)
+    {
+        fetchingThread = false;
+        // Ответ от прежней страницы или чата нельзя выводить поверх нового.
+        if (generation != current) return;
+        if (!error.isEmpty()) {
+            status.setText(error);
+            return;
+        }
+        QJsonArray rows = data.array();
+        hasEarlier = rows.size() == 200;
+        older.setVisible(hasEarlier);
+        recent.setVisible(before > 0);
+        older.setEnabled(hasEarlier && !searchingEarlier);
+        recent.setEnabled(before > 0);
+        markRead(rows);
+        if (!before) {
+            for (const auto &value : waiting) {
+                auto row = value.toObject();
+                if (row["peer"].toInteger() != peer) continue;
+                row["queued"] = true;
+                row["sender"] = self;
+                rows.append(row);
+            }
+        }
+        if (thread == rows || stream.hasTextSelection()) return;
+        const auto *bar = stream.verticalScrollBar();
+        const bool bottom = thread.isEmpty() || bar->value() >= bar->maximum() - 2;
+        const auto scroll = bar->value();
+        const auto selected = stream.currentItem() ? stream.currentItem()->data(Qt::UserRole).toLongLong() : 0;
+        const auto selectedQueued = stream.currentItem() ? stream.currentItem()->data(Qt::UserRole + 2).toString() : QString();
+        QSet<QString> selectedMessages;
+        if (selecting)
+            for (const auto *item : stream.selectedItems())
+                selectedMessages.insert(item->data(Qt::UserRole + 5).toString());
+        thread = rows;
+        stream.clear();
+        QDate previousDay;
+        for (const auto &value : thread) {
+            const QJsonObject row = value.toObject();
+            const qint64 id = row["id"].toInteger();
+            const bool own = self == row["sender"].toInteger();
+            const auto sent = QDateTime::fromSecsSinceEpoch(row["created"].toInteger());
+            if (sent.date() != previousDay) {
+                previousDay = sent.date();
+                auto *separator = new QListWidgetItem(QLocale(QLocale::Russian).toString(previousDay, "d MMMM yyyy"), &stream);
+                separator->setTextAlignment(Qt::AlignCenter);
+                separator->setFlags(Qt::ItemIsEnabled);
+            }
+            const bool queued = row["queued"].toBool();
+            QString stamp = sent.toString("HH:mm");
+            if (queued)
+                stamp = "Ожидает отправки";
+            if (row["edited"].toInteger()) stamp += " · изменено";
+            if (own && !queued) stamp += row["read"].toBool() ? "  ✓✓" : "  ✓";
+            const QString readable = readableMessage(row);
+            const auto reply = ReplyText::split(readable);
+            QString content = reply.body;
+            if (queued) {
+                if (content.isEmpty()) content = "Зашифрованное сообщение в очереди";
+            } else if (row["encrypted"].toBool()) {
+                if (content.isEmpty()) {
+                    if (keyPublished && !readPeerKeyTrust(settings, peerTrustEntry(peer)).key.isEmpty())
+                        content = "Не удалось проверить зашифрованное сообщение";
+                    else
+                        content = "Зашифрованное сообщение · ожидается ключ собеседника";
+                }
+            } else {
+                content = "[Старая история без сквозного шифрования] " + content;
+            }
+            auto *item = new QListWidgetItem((own ? "Ты · " : "Собеседник · ") + stamp + "\n" + content, &stream);
+            item->setData(Qt::UserRole, id);
+            item->setData(Qt::UserRole + 1, own);
+            item->setData(Qt::UserRole + 3, readable);
+            item->setData(Qt::UserRole + 4, row);
+            const auto identity = queued ? "q" + row["client_id"].toString() : "m" + QString::number(id);
+            item->setData(Qt::UserRole + 5, identity);
+            if (queued) item->setData(Qt::UserRole + 2, row["client_id"].toString());
+            item->setData(LineaStyle::MessageText, content);
+            item->setData(LineaStyle::MessageTime, stamp);
+            item->setData(LineaStyle::ReplyAuthor, reply.author);
+            item->setData(LineaStyle::ReplyExcerpt, reply.excerpt);
+            item->setTextAlignment(own ? Qt::AlignRight : Qt::AlignLeft);
+            if (selecting)
+                item->setSelected(selectedMessages.contains(identity));
+            else if ((queued && row["client_id"].toString() == selectedQueued) || (!queued && id == selected))
+                stream.setCurrentItem(item);
+        }
+        filterMessages();
+        if (bottom) stream.scrollToBottom();
+        else stream.verticalScrollBar()->setValue(scroll);
     }
 
     void poll()
@@ -1676,30 +1853,7 @@ private:
             fetchingDirectory = true;
             const auto previousUser = self;
             request("/api/contacts", {}, [this, previousUser](const auto &data, const QString &error) {
-                fetchingDirectory = false;
-                if (previousUser != self) return;
-                if (!error.isEmpty()) { status.setText(error); return; }
-                if (latest == data.array()) return;
-                latest = data.array();
-                directory.clear();
-                for (const auto &value : latest) {
-                    const auto row = value.toObject();
-                    const auto who = row["name"].toString();
-                    const auto created = row["created"].toInteger();
-                    const auto preview = !created ? QString("Сохранённый контакт") : row["queued"].toBool() ? QString("Ожидает отправки") :
-                        row["encrypted"].toBool() ? QString("Зашифрованное сообщение") : row["body"].toString().simplified().left(56);
-                    auto *item = new QListWidgetItem(who + "\n" + preview, &directory);
-                    if (created)
-                        item->setToolTip(QDateTime::fromSecsSinceEpoch(created).toString("dd.MM.yyyy HH:mm"));
-                    item->setData(Qt::UserRole, row["id"].toInteger());
-                    item->setData(Qt::UserRole + 1, who);
-                    item->setData(Qt::UserRole + 2, row);
-                    item->setData(Qt::UserRole + 3, preview);
-                    const auto other = row["id"].toInteger();
-                    readThrough[other] = qMax(readThrough.value(other), row["read_through"].toInteger());
-                    if (row["id"].toInteger() == peer) directory.setCurrentItem(item);
-                }
-                filterDialogs();
+                updateDirectory(previousUser, data, error);
             });
         }
         if (peer && keyPublished && !fetchingKey && (!keyRefresh.isValid() || keyRefresh.hasExpired(8000))) {
@@ -1711,20 +1865,7 @@ private:
             query.addQueryItem("peer", QString::number(id));
             query.addQueryItem("name", peerName);
             request("/api/keys?" + query.toString(QUrl::FullyEncoded), {}, [this, id, current](const auto &data, const QString &error) {
-                fetchingKey = false;
-                if (!self || id != peer || current != profile) return;
-                const auto value = error.isEmpty() ? data.object()["public_key"].toString() : QString();
-                peerKeyMissing = error.isEmpty() && value.isEmpty();
-                peerKey = EndToEndKey::fingerprint(value).isEmpty() ? QString() : value;
-                const auto previous = readPeerKeyTrust(settings, peerTrustEntry(id)).key;
-                peerKeySaved = !peerKey.isEmpty() && rememberPeer(id, peerKey, false);
-                if (peerKeySaved && previous.isEmpty()) {
-                    thread = QJsonArray{};
-                    stream.clear();
-                    ++generation;
-                }
-                updateEncryptionControls();
-                refreshPinnedLabel();
+                updatePeerKey(id, current, data, error);
             });
         }
         if (peer && !fetchingPin) {
@@ -1742,87 +1883,7 @@ private:
             const auto current = generation;
             request("/api/messages?peer=" + QString::number(peer) + "&before=" + QString::number(before), {},
                 [this, current](const auto &data, const QString &error) {
-                fetchingThread = false;
-                if (generation != current) return;
-                if (!error.isEmpty()) { status.setText(error); return; }
-                hasEarlier = data.array().size() == 200;
-                older.setVisible(hasEarlier);
-                recent.setVisible(before > 0);
-                older.setEnabled(hasEarlier && !searchingEarlier);
-                recent.setEnabled(before > 0);
-                auto rows = data.array();
-                markRead(rows);
-                if (!before) {
-                    for (const auto &value : waiting) {
-                        auto row = value.toObject();
-                        if (row["peer"].toInteger() != peer) continue;
-                        row["queued"] = true;
-                        row["sender"] = self;
-                        rows.append(row);
-                    }
-                }
-                if (thread == rows || stream.hasTextSelection()) return;
-                const auto *bar = stream.verticalScrollBar();
-                const bool bottom = thread.isEmpty() || bar->value() >= bar->maximum() - 2;
-                const auto scroll = bar->value();
-                const auto selected = stream.currentItem() ? stream.currentItem()->data(Qt::UserRole).toLongLong() : 0;
-                const auto selectedQueued = stream.currentItem() ? stream.currentItem()->data(Qt::UserRole + 2).toString() : QString();
-                QSet<QString> selectedMessages;
-                if (selecting)
-                    for (const auto *item : stream.selectedItems())
-                        selectedMessages.insert(item->data(Qt::UserRole + 5).toString());
-                thread = rows;
-                stream.clear();
-                QDate previousDay;
-                for (const auto &value : thread) {
-                    const auto row = value.toObject();
-                    const auto id = row["id"].toInteger();
-                    const bool own = self == row["sender"].toInteger();
-                    const auto sent = QDateTime::fromSecsSinceEpoch(row["created"].toInteger());
-                    if (sent.date() != previousDay) {
-                        previousDay = sent.date();
-                        auto *separator = new QListWidgetItem(QLocale(QLocale::Russian).toString(previousDay, "d MMMM yyyy"), &stream);
-                        separator->setTextAlignment(Qt::AlignCenter);
-                        separator->setFlags(Qt::ItemIsEnabled);
-                    }
-                    const bool queued = row["queued"].toBool();
-                    auto stamp = queued ? QString("Ожидает отправки") : sent.toString("HH:mm");
-                    if (row["edited"].toInteger()) stamp += " · изменено";
-                    if (own && !queued) stamp += row["read"].toBool() ? "  ✓✓" : "  ✓";
-                    const QString readable = readableMessage(row);
-                    const auto reply = ReplyText::split(readable);
-                    QString content = reply.body;
-                    if (queued) {
-                        if (content.isEmpty()) content = "Зашифрованное сообщение в очереди";
-                    } else if (row["encrypted"].toBool()) {
-                        if (content.isEmpty())
-                            content = keyPublished && !readPeerKeyTrust(settings, peerTrustEntry(peer)).key.isEmpty()
-                                ? "Не удалось проверить зашифрованное сообщение"
-                                : "Зашифрованное сообщение · ожидается ключ собеседника";
-                    } else {
-                        content = "[Старая история без сквозного шифрования] " + content;
-                    }
-                    auto *item = new QListWidgetItem((own ? "Ты · " : "Собеседник · ") + stamp + "\n" + content, &stream);
-                    item->setData(Qt::UserRole, id);
-                    item->setData(Qt::UserRole + 1, own);
-                    item->setData(Qt::UserRole + 3, readable);
-                    item->setData(Qt::UserRole + 4, row);
-                    const auto identity = queued ? "q" + row["client_id"].toString() : "m" + QString::number(id);
-                    item->setData(Qt::UserRole + 5, identity);
-                    if (queued) item->setData(Qt::UserRole + 2, row["client_id"].toString());
-                    item->setData(LineaStyle::MessageText, content);
-                    item->setData(LineaStyle::MessageTime, stamp);
-                    item->setData(LineaStyle::ReplyAuthor, reply.author);
-                    item->setData(LineaStyle::ReplyExcerpt, reply.excerpt);
-                    item->setTextAlignment(own ? Qt::AlignRight : Qt::AlignLeft);
-                    if (selecting)
-                        item->setSelected(selectedMessages.contains(identity));
-                    else if ((queued && row["client_id"].toString() == selectedQueued) || (!queued && id == selected))
-                        stream.setCurrentItem(item);
-                }
-                filterMessages();
-                if (bottom) stream.scrollToBottom();
-                else stream.verticalScrollBar()->setValue(scroll);
+                updateThread(current, data, error);
             });
         }
     }
