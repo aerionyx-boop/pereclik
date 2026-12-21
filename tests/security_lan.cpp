@@ -157,6 +157,9 @@ private slots:
 
         const auto signIn = request("/", 200);
         QVERIFY(signIn.body.contains("Переклик"));
+        QVERIFY(signIn.body.contains("<script src='/auth.js' defer>"));
+        const auto passwordScript = request("/auth.js", 200);
+        QVERIFY(passwordScript.body.contains("updatePasswordVisibility"));
         QCOMPARE(request("/api/session", 401).status, 401);
     }
 

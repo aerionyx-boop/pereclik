@@ -200,7 +200,8 @@ Response ChatServer::handle(const QHttpServerRequest &request)
     const bool api = path.startsWith("/api/");
     const bool posting = request.method() == QHttpServerRequest::Method::Post;
     try {
-        if (!posting && (path == "/style.css" || path == "/web-e2ee.mjs" || path == "/sodium.mjs")) {
+        if (!posting && (path == "/style.css" || path == "/auth.js"
+            || path == "/web-e2ee.mjs" || path == "/sodium.mjs")) {
             QFile asset(':' + path);
             if (!asset.open(QIODevice::ReadOnly))
                 throw std::runtime_error("Missing web resource");

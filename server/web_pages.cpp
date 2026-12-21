@@ -23,7 +23,9 @@ QString authPage(bool registration, const QString &error)
         "<nav class='auth-switch'><a href='/'%1>Вход</a><a href='/?register=1'%2>Регистрация</a></nav>"
         "<form id='login-form' method='post' action='/%3'><label>Имя<input name='name' autocomplete='username' required maxlength='24'></label>"
         "<label>Пароль<input name='password' type='password' autocomplete='%4' required maxlength='256'%5></label>"
-        "%6<button class='primary'>%7</button><p id='login-error' role='status'>%8</p></form></main>")
+        "%6<label id='auth-password-toggle' hidden><input id='show-auth-password' type='checkbox'>Показать пароль</label>"
+        "<button class='primary'>%7</button><p id='login-error' role='status'>%8</p></form>"
+        "<script src='/auth.js' defer></script></main>")
         .arg(registration ? "" : " aria-current='page'", registration ? " aria-current='page'" : "",
              registration ? "register" : "login", registration ? "new-password" : "current-password",
              registration ? " minlength='12'" : "",

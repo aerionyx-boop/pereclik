@@ -24,16 +24,16 @@ Invoke-Checked "cmake" @("-S", $repo, "-B", $work, "-G", $Generator, "-DLINEA_CL
     "-DCMAKE_PREFIX_PATH=$QtRoot", "-DSODIUM_INCLUDE_DIR=$SodiumRoot/include",
     "-DSODIUM_LIBRARY=$SodiumRoot/lib/libsodium.a", "-DCMAKE_BUILD_TYPE=Release")
 Invoke-Checked "cmake" @("--build", $work, "--config", "Release", "--target", "Linea")
-$executable = Join-Path $work "Release/Linea.exe"
-if (!(Test-Path $executable)) { $executable = Join-Path $work "Linea.exe" }
-if (!(Test-Path $executable)) { throw "Linea.exe was not built" }
+$executable = Join-Path $work "Release/Pereklik.exe"
+if (!(Test-Path $executable)) { $executable = Join-Path $work "Pereklik.exe" }
+if (!(Test-Path $executable)) { throw "Pereklik.exe was not built" }
 
 $packageDirectory = Join-Path $portable ([Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
-Copy-Item $executable (Join-Path $packageDirectory "Linea.exe")
+Copy-Item $executable (Join-Path $packageDirectory "Pereklik.exe")
 Copy-Item (Join-Path $PSScriptRoot "Windows-README.txt") (Join-Path $packageDirectory "Readme.txt")
 Copy-Item (Join-Path $PSScriptRoot "Linea-diagnostics.cmd") $packageDirectory
 Invoke-Checked (Join-Path $QtRoot "bin/windeployqt.exe") @("--release",
-    (Join-Path $packageDirectory "Linea.exe"))
+    (Join-Path $packageDirectory "Pereklik.exe"))
 Compress-Archive -Path (Join-Path $packageDirectory "*") -DestinationPath $archive -Force
 Write-Host $archive

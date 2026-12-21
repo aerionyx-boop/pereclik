@@ -6,6 +6,7 @@
 !server/*.h
 !src/
 !src/qt-chat.css
+!src/web-auth.js
 !src/web-e2ee.mjs
 !public/
 !public/vendor/

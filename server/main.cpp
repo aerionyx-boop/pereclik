@@ -26,7 +26,7 @@ int runServer(QCoreApplication &app, const QCommandLineParser &options,
     http.setConfiguration(limits);
     using Method = QHttpServerRequest::Method;
     const auto handle = [&chat](const QHttpServerRequest &request) { return chat.handle(request); };
-    for (const auto *path : {"/", "/style.css", "/web-e2ee.mjs", "/sodium.mjs", "/thread", "/confirm-delete", "/api/session",
+    for (const auto *path : {"/", "/style.css", "/auth.js", "/web-e2ee.mjs", "/sodium.mjs", "/thread", "/confirm-delete", "/api/session",
                             "/api/contacts", "/api/messages", "/api/messages/pin", "/api/keys", "/api/keys/self", "/api/outbox"})
         http.route(path, Method::Get, handle);
     for (const auto *path : {"/login", "/register", "/logout", "/find", "/send", "/delete", "/appearance",
