@@ -213,6 +213,7 @@ private:
     bool dragging = false;
 };
 
+// Делегат рисует строки диалогов из данных модели, без отдельных виджетов.
 class DialogRows final : public QStyledItemDelegate {
 public:
     DialogRows(QListWidget *view, const Colors &colors) : QStyledItemDelegate(view), colors(colors) {}
@@ -279,6 +280,7 @@ private:
     const Colors &colors;
 };
 
+// Размер и отрисовка пузыря используют один расчёт переноса текста.
 class MessageRows final : public QStyledItemDelegate {
 public:
     MessageRows(MessageView *view, const Colors &colors) : QStyledItemDelegate(view), view(view), colors(colors) {}
@@ -335,6 +337,7 @@ public:
         painter->setBrush(own ? colors.mine : colors.surface);
         QPainterPath outline;
         outline.addRoundedRect(bubble, 12, 12);
+        // Меньший радиус со стороны автора отличает последний пузырь в группе.
         const auto next = index.siblingAtRow(index.row() + 1);
         if (!next.data(Qt::UserRole).isValid() || next.data(Qt::UserRole + 1).toBool() != own) {
             QPainterPath corner;
@@ -440,6 +443,7 @@ private:
                 line.setPosition(QPointF(0, height));
                 height += line.height();
                 if (cursor && hit.y() < height) {
+                    // Qt переводит координату мыши в позицию символа на перенесённой строке.
                     *cursor = offset + line.xToCursor(hit.x());
                     layout.endLayout();
                     return height;

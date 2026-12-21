@@ -180,6 +180,7 @@ private slots:
         request("/api/session", 401, loggedIn.token);
     }
 
+    // Старый файл переносится в PostgreSQL вместе с аккаунтами и историей.
     void previousStorage()
     {
         stopServer();
@@ -217,6 +218,7 @@ private slots:
         QCOMPARE(history.first().toObject().value("body").toString(), QString("Старая переписка"));
     }
 
+    // Два участника переписываются, а третий не может читать или менять их сообщения.
     void messages()
     {
         const auto alice = authenticate("/api/register", "alice");
@@ -349,6 +351,7 @@ private slots:
         QVERIFY(request(peerPath("/api/messages/pin", bob.id), 200, alice.token).object().isEmpty());
     }
 
+    // Очередь переживает отмену, публикацию ключа и повторные запросы доставки.
     void outbox()
     {
         const auto alice = authenticate("/api/register", "alice");

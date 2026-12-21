@@ -9,6 +9,7 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto arguments = app.arguments();
+    // Веб-тест обменивается с Qt файлами ключей через эти две команды.
     if (arguments.size() == 3 && (arguments[1] == "--write-fixture" || arguments[1] == "--read-fixture")) {
         EndToEndKey fixture;
         if (!fixture.unlock(arguments[2], "fixture passphrase only", arguments[1] == "--write-fixture"))
@@ -36,6 +37,7 @@ int main(int argc, char **argv)
         || alice.decrypt(bobPublic, 1, 2, id, cipher) != text)
         return 3;
     auto changed = cipher;
+    // Проверяем отклонение изменённого пакета и неверного контекста.
     changed[10] = changed[10] == 'A' ? 'B' : 'A';
     if (!third.decrypt(alicePublic, 1, 2, id, cipher).isEmpty()
         || !bob.decrypt(alicePublic, 1, 2, id, changed).isEmpty()
@@ -50,6 +52,7 @@ int main(int argc, char **argv)
         || alice.decrypt(bobPublic, 1, 2, id, cipher) != text)
         return 5;
 
+    // Первый ключ переживает перезапуск, заменить его нельзя даже ручной сверкой.
     QSettings settings(directory.filePath("trust.ini"), QSettings::IniFormat);
     const auto lock = directory.filePath("trust.lock");
     const QString peer = "e2ee/profile/2";
