@@ -4,7 +4,7 @@
 
 ## Сборка настольного клиента и сервера
 
-Нужны CMake, компилятор C++17, Qt 6.11.3 либо Qt 6.12.1 и новее, статическая библиотека libsodium и поддержка OpenSSL 3 в Qt. Для клиента нужны Qt Widgets и Qt Network. Для сервера нужны Qt Network, Qt HTTP Server, Qt WebSockets и библиотека PostgreSQL `libpq`.
+Нужны CMake, компилятор C++17, Qt 6.11.3 либо Qt 6.12.1 и новее, статическая библиотека libsodium и поддержка OpenSSL 3 в Qt. Для клиента нужны Qt Widgets и Qt Network. Для сервера нужны Qt Network, Qt HTTP Server с его зависимостями и библиотека PostgreSQL `libpq`. Настольный клиент проверяет обновления опросом раз в 1,5 с, веб-клиент — раз в 3 с. Лента без JavaScript перезагружается раз в 3 с.
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH="/путь/к/Qt" \
