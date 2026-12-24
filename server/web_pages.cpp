@@ -192,7 +192,7 @@ QString workspace(qint64 self, const QString &name, qint64 peer, const QString &
             "<strong id='reply-author'></strong><span id='reply-text'></span></div>"
             "<button type='button' class='quiet' id='cancel-reply'>Отмена</button></div>"
             "<form id='composer'><div class='composer-field'><button type='button' class='icon-button' id='open-emoji' aria-label='Эмодзи' title='Эмодзи'>%8</button>"
-            "<textarea id='draft' required rows='1' maxlength='4096' aria-label='Сообщение' "
+            "<textarea id='draft' required rows='1' maxlength='4096' enterkeyhint='send' aria-label='Сообщение' "
             "placeholder='Сообщение'></textarea><button type='button' class='icon-button' disabled "
             "aria-label='Вложения пока недоступны' title='Вложения пока недоступны'>%9</button></div>"
             "<button class='primary' id='web-send' disabled aria-label='Отправить' title='Отправить'>"

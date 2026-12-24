@@ -19,6 +19,7 @@ const peerName = stream?.dataset.name ?? "";
 const status = byId("web-status");
 const draft = byId("draft");
 const send = byId("web-send");
+const composer = byId("composer");
 const dialog = byId("key-dialog");
 const search = byId("chat-search");
 const messageMenu = byId("message-menu");
@@ -531,6 +532,12 @@ function updateDraft() {
 }
 
 draft?.addEventListener("input", updateDraft);
+draft?.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey
+        || event.metaKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && !send.disabled) composer.requestSubmit(send);
+});
 
 function controls(error = "") {
     if (!stream) {
@@ -539,7 +546,7 @@ function controls(error = "") {
         return;
     }
     const allowed = own && pinned && pinned.key === advertised;
-    draft.disabled = sending;
+    draft.readOnly = sending;
     byId("open-emoji").disabled = sending;
     updateSendButton();
     const verify = byId("verify-key");
@@ -620,10 +627,11 @@ async function poll() {
     }
 }
 
-byId("composer")?.addEventListener("submit", async event => {
+composer?.addEventListener("submit", async event => {
     event.preventDefault();
     if (send.disabled || !draft.value.trim()
         || (advertised === "" ? !!pinned : !advertised || pinned?.key !== advertised)) return;
+    draft.focus({preventScroll: true});
     const content = replyPrefix + draft.value;
     if (new TextEncoder().encode(content).length > 4096) {
         controls("Сообщение слишком длинное — до 4096 байт.");
@@ -651,7 +659,7 @@ byId("composer")?.addEventListener("submit", async event => {
         controls(error.message);
     } finally {
         sending = false;
-        draft.disabled = false;
+        draft.readOnly = false;
         byId("open-emoji").disabled = false;
         updateSendButton();
     }

@@ -25,6 +25,7 @@
 #include <QPainter>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QInputDialog>
 #include <QHostAddress>
@@ -41,6 +42,7 @@
 #include <QNetworkCookie>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
@@ -50,7 +52,6 @@
 #include <QSslConfiguration>
 #include <QSslSocket>
 #include <QStackedWidget>
-#include <QTextEdit>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
@@ -452,6 +453,9 @@ public:
         composeField->setSpacing(2);
         setIconButton(emojiButton, "Эмодзи");
         message.setObjectName("messageInput");
+        message.setTabChangesFocus(true);
+        message.installEventFilter(this);
+        connect(&message, &QPlainTextEdit::blockCountChanged, this, [this] { updateMessageHeight(); });
         composeField->addWidget(&emojiButton);
         composeField->addWidget(&message, 1);
         composerBar.setObjectName("composerBar");
@@ -465,7 +469,7 @@ public:
         composerBar.setLayout(actions);
         auto *emojiMenu = new QMenu(&emojiButton);
         for (const QString &emoji : {QString("🙂"), QString("😂"), QString("❤️"), QString("👍"), QString("🎉")})
-            emojiMenu->addAction(emoji, this, [this, emoji] { message.insert(emoji); message.setFocus(); });
+            emojiMenu->addAction(emoji, this, [this, emoji] { message.insertPlainText(emoji); message.setFocus(); });
         emojiButton.setMenu(emojiMenu);
         auto *composerPosition = new QHBoxLayout;
         composerPosition->addStretch(1);
@@ -499,7 +503,6 @@ public:
         submit.setObjectName("primary");
         screens.addWidget(workspace);
         message.setPlaceholderText("Сообщение");
-        message.setMaxLength(4096);
         theme.setCurrentIndex(settings.value("theme", 0).toInt());
         if (!settings.value("blueThemeDefault", false).toBool()) {
             if (settings.value("accent", 0).toInt() == 0) settings.setValue("accent", 2);
@@ -562,7 +565,6 @@ public:
                 openDialogMenu(item->data(Qt::UserRole).toLongLong(), directory.viewport()->mapToGlobal(point));
         });
         connect(&sendButton, &QPushButton::clicked, this, [this] { send(); });
-        connect(&message, &QLineEdit::returnPressed, this, [this] { send(); });
         stream.setContextMenuPolicy(Qt::CustomContextMenu);
         connect(&stream, &QListWidget::customContextMenuRequested, this, [this](const QPoint &point) {
             if (!selecting) openMessageMenu(stream.itemAt(point), stream.viewport()->mapToGlobal(point));
@@ -604,7 +606,8 @@ private:
     QStackedWidget screens;
     LineaStyle::Canvas canvas;
     QWidget chatHeader, composerBar, replyBar;
-    QLineEdit address, name, password, message, filter;
+    QLineEdit address, name, password, filter;
+    QPlainTextEdit message;
     QCheckBox showPassword{"Показать пароль"};
     QCheckBox rememberLogin{"Запомнить вход"};
     bool registering = false;
@@ -690,7 +693,7 @@ private:
             "QPushButton#tool:hover,QPushButton#tool:checked{background:%4;} QPushButton#tool::menu-indicator{width:0px;}"
             "QPushButton#sendRound{background:%8;border:0;border-radius:24px;padding:0;}"
             "QPushButton#sendRound:disabled{background:%7;} QWidget#composer{background:%2;border:1px solid %6;border-radius:15px;}"
-            "QLineEdit#messageInput{background:transparent;border:0;padding:6px 2px;font-size:%9px;}"
+            "QPlainTextEdit#messageInput{background:transparent;border:0;padding:0 2px;font-size:%9px;}"
             "QWidget#replyBar{background:%2;border-left:3px solid %5;border-radius:8px;}"
             "QLabel#replyAuthor{color:%8;font-size:12px;font-weight:650;}"
             "QLabel#emptyChat{background:%2;border:1px solid %6;border-radius:17px;padding:18px 22px;font-size:16px;font-weight:600;}"
@@ -701,6 +704,7 @@ private:
                  colors.accent.name(), colors.line.name(), colors.muted.name(), colors.active.name(),
                  QString::number(colors.messageSize));
         setStyleSheet(sheet);
+        updateMessageHeight();
         newChat.setIcon(LineaStyle::icon(LineaStyle::Icon::NewChat, colors.active));
         sidebarMenu.setIcon(LineaStyle::icon(LineaStyle::Icon::Menu, colors.muted));
         searchChat.setIcon(LineaStyle::icon(LineaStyle::Icon::Find, colors.muted));
@@ -712,6 +716,33 @@ private:
         directory.viewport()->update();
         stream.doItemsLayout();
         stream.viewport()->update();
+    }
+
+    void updateMessageHeight()
+    {
+        const int lines = qMin(message.blockCount(), 5);
+        const int margins = qRound(message.document()->documentMargin() * 2);
+        message.setFixedHeight(lines * message.fontMetrics().lineSpacing() + margins + 2);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched != &message || event->type() != QEvent::KeyPress)
+            return QWidget::eventFilter(watched, event);
+
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() != Qt::Key_Return && key->key() != Qt::Key_Enter)
+            return QWidget::eventFilter(watched, event);
+
+        const auto modifiers = key->modifiers() & ~Qt::KeypadModifier;
+        if (modifiers == Qt::ShiftModifier) {
+            if (!message.isReadOnly()) message.insertPlainText("\n");
+        } else if (modifiers == Qt::NoModifier) {
+            if (!key->isAutoRepeat()) send();
+        } else {
+            return QWidget::eventFilter(watched, event);
+        }
+        return true;
     }
 
     static QJsonObject payload(std::initializer_list<std::pair<QString, QJsonValue>> fields)
@@ -1328,7 +1359,8 @@ private:
         const bool usable = peer && keyPublished && peerKeySaved && !peerKey.isEmpty() && trust.key == peerKey;
         const bool canCompose = peer && !sending;
         sendButton.setEnabled(canCompose && keyPublished && (usable || (peerKeyMissing && trust.key.isEmpty())));
-        message.setEnabled(canCompose);
+        message.setEnabled(peer != 0);
+        message.setReadOnly(sending);
         emojiButton.setEnabled(canCompose);
         recoverKey.setVisible(self && !keyPublished && !activatingKey);
         importKeyButton.setVisible(self && !keyPublished && !activatingKey);
@@ -1598,7 +1630,7 @@ private:
 
     void send()
     {
-        const QString draft = message.text();
+        const QString draft = message.toPlainText();
         const QString prefix = composePrefix;
         QString content = prefix;
         if (forwarding && !draft.trimmed().isEmpty())
@@ -1606,6 +1638,7 @@ private:
         content += draft;
         if (!sendButton.isEnabled() || readPeerKeyTrust(settings, peerTrustEntry(peer)).key != peerKey
             || (!forwarding && draft.trimmed().isEmpty())) return;
+        message.setFocus();
         if (content.toUtf8().size() > 4096) {
             status.setText("Сообщение слишком длинное (до 4096 байт).");
             return;
@@ -1659,7 +1692,7 @@ private:
         if (error.isEmpty()) {
             pendingId.clear();
             pendingCipher.clear();
-            if (message.text() == draft && composePrefix == prefix) {
+            if (message.toPlainText() == draft && composePrefix == prefix) {
                 message.clear();
                 setComposeContext({}, {});
             }
